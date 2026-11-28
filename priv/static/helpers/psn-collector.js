@@ -361,54 +361,109 @@
   let crawling = false
   let crawlInfo = ""
 
-  // Walk /section/1, /section/2, … using the page's own pageInfo
-  // (offset, size, totalCount, isLast) to know when to stop. Pages that
-  // bring only already-known games are fine; failures are retried.
   const crawlLog = []
 
+  // One library page, retried because the storefront sometimes answers 429 or
+  // 503 while a whole library is being walked.
+  const fetchSectionPage = async (section, page) => {
+    let result = null
+    for (let attempt = 1; attempt <= 4; attempt++) {
+      try { result = await snapshotPage(`/${section}/${page}`) } catch (error) {
+        result = {path: `/${section}/${page}`, status: `error: ${error.message}`, raw: 0, added: 0, pageInfo: null}
+      }
+      if (result.status === 200 && result.raw > 0) break
+      if (attempt < 4) await sleep(1500 * attempt)
+    }
+    return result
+  }
+
+  const sectionLabel = section => section === "recently-purchased" ? "Purchased" : "Played"
+
+  // "Purchased: 12/26 pages" when the walk finished, "Purchased: 12/26 pages,
+  // page 13 answered HTTP 503" when it did not.
+  const describeCrawl = report => {
+    const scope = report.totalPages
+      ? `${report.fetched}/${report.totalPages} pages`
+      : `${report.fetched} page${report.fetched === 1 ? "" : "s"}`
+    return `${sectionLabel(report.section)}: ${scope}${report.complete ? "" : `, ${report.reason}`}`
+  }
+
+  // Walk /section/1, /section/2, … using the page's own pageInfo
+  // (offset, size, totalCount, isLast) to know when to stop. Pages that
+  // bring only already-known games are fine. The report says whether the walk
+  // reached the end or gave up part-way, so the panel does not claim
+  // "All pages fetched." after a page that never came back.
   const crawlSection = async section => {
-    let totalPages = null
+    const report = {section, fetched: 0, totalPages: null, complete: false, reason: ""}
+
     for (let page = 1; page <= 300; page++) {
-      crawlInfo = `Fetching ${section} page ${page}${totalPages ? `/${totalPages}` : ""}…`
+      crawlInfo = `Fetching ${section} page ${page}${report.totalPages ? `/${report.totalPages}` : ""}…`
       updatePanel()
 
-      let result = null
-      for (let attempt = 1; attempt <= 4; attempt++) {
-        try { result = await snapshotPage(`/${section}/${page}`) } catch (error) {
-          result = {path: `/${section}/${page}`, status: `error: ${error.message}`, raw: 0, added: 0, pageInfo: null}
-        }
-        if (result.status === 200 && result.raw > 0) break
-        await sleep(1500 * attempt)
-      }
-
+      const result = await fetchSectionPage(section, page)
       const info = result.pageInfo
-      if (info?.totalCount && info?.size) totalPages = Math.ceil(info.totalCount / info.size)
+      if (info?.totalCount && info?.size) report.totalPages = Math.ceil(info.totalCount / info.size)
       crawlLog.push({
         page: result.path, status: result.status, games: result.raw, new: result.added,
         offset: info?.offset, total: info?.totalCount, isLast: info?.isLast
       })
 
-      if (result.status !== 200 || result.raw === 0) {
+      if (result.status !== 200) {
+        report.reason = typeof result.status === "number"
+          ? `page ${page} answered HTTP ${result.status}`
+          : `page ${page} failed: ${String(result.status).replace(/^error:\s*/, "")}`
         console.warn(`IriPSN stopped ${section} at page ${page}`, result)
-        break
+        return report
       }
-      if (info?.isLast === true) break
-      if (info && Number(info.offset) + Number(info.size) >= Number(info.totalCount)) break
-      if (totalPages && page >= totalPages) break
+      if (result.raw === 0) {
+        // A 200 with no games is the site saying "nothing more here". Keep it
+        // as the end only when pageInfo did not promise further pages.
+        report.complete = !report.totalPages || page >= report.totalPages
+        report.reason = report.complete
+          ? `page ${page} listed no games`
+          : `page ${page} listed no games but ${report.totalPages} pages were expected`
+        if (!report.complete) console.warn(`IriPSN stopped ${section} at page ${page}`, result)
+        return report
+      }
+
+      report.fetched = page
+      if (info?.isLast === true) {
+        report.complete = true
+        return report
+      }
+      if (info && Number(info.offset) + Number(info.size) >= Number(info.totalCount)) {
+        report.complete = true
+        return report
+      }
+      if (report.totalPages && page >= report.totalPages) {
+        report.complete = true
+        return report
+      }
       await sleep(500)
     }
+
+    report.reason = "gave up after 300 pages"
+    return report
   }
 
   const fetchAllPages = async () => {
     if (crawling) return
     crawling = true
     crawlLog.length = 0
+    crawlInfo = "Fetching all pages…"
+    updatePanel()
     try {
       await captureLibrarySnapshot("/recently-played")
       await captureLibrarySnapshot("/recently-purchased")
-      await crawlSection("recently-purchased")
-      await crawlSection("recently-played")
-      crawlInfo = "All pages fetched."
+      const reports = [
+        await crawlSection("recently-purchased"),
+        await crawlSection("recently-played")
+      ]
+      const summary = reports.map(describeCrawl).join("\n")
+      crawlInfo = reports.every(report => report.complete)
+        ? `All pages fetched.\n${summary}`
+        : `Stopped before the end of the library.\n${summary}\n` +
+          "Download still works, or press Fetch all pages to retry."
     } catch (error) {
       crawlInfo = `Page fetch failed: ${error.message}`
       console.warn("IriPSN page fetch failed", error)
@@ -497,7 +552,7 @@
       .filter(dataset => dataset.items.length > 0)
 
     if (datasets.length === 0) {
-      throw new Error("No games captured yet. Visit Played and Purchased, then scroll each list.")
+      throw new Error("No games captured yet. Wait for the collector to finish fetching pages, then try again.")
     }
     if (!account) {
       throw new Error("Could not identify the signed-in PSN account. Reload the page, paste the collector again, and wait a moment.")

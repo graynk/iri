@@ -149,9 +149,11 @@ defmodule IriWeb.Settings.PSNImportLive do
                 >recently purchased</a>
                 by itself; wait until the panel shows
                 <strong class="text-slate-100">All pages fetched.</strong>
-                Large libraries take a minute or two. The visible labels may be localized; the
-                collector identifies these unchanged URLs and PlayStation's response fields.
-                Played games are included so PlayStation Plus games are not missed.
+                If a page fails the panel says where it stopped and how many pages it got, and
+                <strong class="text-slate-100">Fetch all pages</strong> retries. Large libraries
+                take a minute or two. The visible labels may be localized; the collector
+                identifies these unchanged URLs and PlayStation's response fields. Played games
+                are included so PlayStation Plus games are not missed.
               </span>
             </li>
             <li class="flex gap-3">
